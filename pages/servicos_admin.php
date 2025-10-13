@@ -11,6 +11,14 @@ require '../conexao.php';
 $mensagemSucesso = '';
 $mensagemErro = '';
 
+$diretorioImagensServicos = __DIR__ . '/../img/servicos/imgcadastro';
+if (!is_dir($diretorioImagensServicos)) {
+    mkdir($diretorioImagensServicos, 0775, true);
+}
+$diretorioImagensServicos = realpath($diretorioImagensServicos) ?: $diretorioImagensServicos;
+$webBaseImagensServicos = 'img/servicos/imgcadastro';
+$tamanhoMaximoImagemBytes = 2 * 1024 * 1024; // 2 MB
+
 function normalizarPreco(string $valorBruto): float
 {
     $limpo = preg_replace('/[^0-9,\.]/', '', $valorBruto);
@@ -22,6 +30,111 @@ function normalizarPreco(string $valorBruto): float
     return (float) $limpo;
 }
 
+function tratarUploadImagemServico(string $campo, string $destinoDir, string $webBaseDir, int $tamanhoMaximo, ?string &$erro): ?array
+{
+    if (!isset($_FILES[$campo]) || !is_array($_FILES[$campo])) {
+        return null;
+    }
+
+    $arquivo = $_FILES[$campo];
+
+    if ($arquivo['error'] === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+
+    if ($arquivo['error'] !== UPLOAD_ERR_OK) {
+        $erro = 'Erro ao fazer upload da imagem.';
+        return null;
+    }
+
+    if ($arquivo['size'] > $tamanhoMaximo) {
+        $erro = 'A imagem deve ter no maximo 2MB.';
+        return null;
+    }
+
+    $mapaMime = [
+        'image/jpeg' => 'jpg',
+        'image/png'  => 'png',
+        'image/gif'  => 'gif',
+        'image/webp' => 'webp',
+    ];
+
+    $extFinal = null;
+    if (class_exists('finfo')) {
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime = $finfo ? $finfo->file($arquivo['tmp_name']) : null;
+        if ($mime && isset($mapaMime[$mime])) {
+            $extFinal = $mapaMime[$mime];
+        }
+    }
+
+    if ($extFinal === null) {
+        $extOriginal = strtolower((string) pathinfo((string) $arquivo['name'], PATHINFO_EXTENSION));
+        if ($extOriginal === 'jpeg') {
+            $extOriginal = 'jpg';
+        }
+        if ($extOriginal !== '' && in_array($extOriginal, $mapaMime, true)) {
+            $extFinal = $extOriginal;
+        }
+    }
+
+    if ($extFinal === null) {
+        $erro = 'Formato de imagem nao suportado. Utilize JPG, PNG, GIF ou WEBP.';
+        return null;
+    }
+
+    $nomeArquivo = uniqid('servico_', true) . '.' . $extFinal;
+    $destinoFisico = rtrim($destinoDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $nomeArquivo;
+
+    if (!move_uploaded_file($arquivo['tmp_name'], $destinoFisico)) {
+        $erro = 'Nao foi possivel salvar a imagem enviada.';
+        return null;
+    }
+
+    $webBaseNormalizado = rtrim(str_replace('\\', '/', $webBaseDir), '/');
+
+    return [
+        'web'    => $webBaseNormalizado . '/' . $nomeArquivo,
+        'fisico' => $destinoFisico,
+    ];
+}
+
+function removerImagemServico(?string $webPath, string $destinoDir, string $webBaseDir): void
+{
+    if ($webPath === null || $webPath === '') {
+        return;
+    }
+
+    $normalizado = ltrim(str_replace('\\', '/', $webPath), '/');
+    $baseNormalizada = ltrim(str_replace('\\', '/', $webBaseDir), '/');
+
+    if ($baseNormalizada === '' || strpos($normalizado, $baseNormalizada) !== 0) {
+        return;
+    }
+
+    $relativo = ltrim(substr($normalizado, strlen($baseNormalizada)), '/');
+    if ($relativo === '') {
+        return;
+    }
+
+    $caminhoFisico = rtrim($destinoDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativo);
+
+    if (is_file($caminhoFisico)) {
+        @unlink($caminhoFisico);
+    }
+}
+
+function obterProximaOrdem(mysqli $conn): int
+{
+    $resultado = $conn->query('SELECT COALESCE(MAX(ordem), 0) + 1 AS proxima FROM salao_servicos WHERE ativo = 1');
+    if ($resultado) {
+        $linha = $resultado->fetch_assoc();
+        $resultado->free();
+        return (int) ($linha['proxima'] ?? 1);
+    }
+    return 1;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $acao = $_POST['action'] ?? '';
 
@@ -31,38 +144,73 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $duracao = (int) ($_POST['duracao'] ?? 0);
         $preco = normalizarPreco((string) ($_POST['preco'] ?? '0'));
         $categoria = trim((string) ($_POST['categoria'] ?? ''));
-        $imagem = trim((string) ($_POST['imagem'] ?? ''));
         $ativo = isset($_POST['ativo']) ? 1 : 0;
 
         if ($nome === '' || $duracao <= 0 || $preco < 0) {
             $mensagemErro = 'Preencha nome, duracao (em minutos) e preco valido.';
         } else {
-            $stmt = $conn->prepare(
-                'INSERT INTO salao_servicos (nome, descricao, duracao, preco, categoria, imagem, ativo)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+            $uploadErro = null;
+            $infoUpload = tratarUploadImagemServico(
+                'imagem',
+                $diretorioImagensServicos,
+                $webBaseImagensServicos,
+                $tamanhoMaximoImagemBytes,
+                $uploadErro
             );
 
-            if ($stmt === false) {
-                $mensagemErro = 'Erro ao preparar insercao.';
+            if ($uploadErro !== null) {
+                $mensagemErro = $uploadErro;
             } else {
-                $stmt->bind_param(
-                    'ssidssi',
-                    $nome,
-                    $descricao !== '' ? $descricao : null,
-                    $duracao,
-                    $preco,
-                    $categoria !== '' ? $categoria : null,
-                    $imagem !== '' ? $imagem : null,
-                    $ativo
-                );
-
-                if ($stmt->execute()) {
-                    $mensagemSucesso = 'Servico cadastrado com sucesso.';
-                } else {
-                    $mensagemErro = 'Erro ao inserir servico: ' . $stmt->error;
+                $imagemWebPath = null;
+                $imagemFisicaNova = null;
+                if ($infoUpload !== null) {
+                    $imagemWebPath = $infoUpload['web'] ?? null;
+                    $imagemFisicaNova = $infoUpload['fisico'] ?? null;
                 }
 
-                $stmt->close();
+                $ordemParam = null;
+                if ($ativo === 1) {
+                    $ordemParam = obterProximaOrdem($conn);
+                }
+
+                $stmt = $conn->prepare(
+                    'INSERT INTO salao_servicos (nome, descricao, duracao, preco, categoria, imagem, ativo, ordem)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+                );
+
+                if ($stmt === false) {
+                    $mensagemErro = 'Erro ao preparar insercao.';
+                    if ($imagemFisicaNova) {
+                        @unlink($imagemFisicaNova);
+                    }
+                } else {
+                    $descricaoParam = $descricao !== '' ? $descricao : null;
+                    $categoriaParam = $categoria !== '' ? $categoria : null;
+                    $imagemParam = $imagemWebPath !== null && $imagemWebPath !== '' ? $imagemWebPath : null;
+
+                    $stmt->bind_param(
+                        'ssidssii',
+                        $nome,
+                        $descricaoParam,
+                        $duracao,
+                        $preco,
+                        $categoriaParam,
+                        $imagemParam,
+                        $ativo,
+                        $ordemParam
+                    );
+
+                    if ($stmt->execute()) {
+                        $mensagemSucesso = 'Servico cadastrado com sucesso.';
+                    } else {
+                        $mensagemErro = 'Erro ao inserir servico: ' . $stmt->error;
+                        if ($imagemFisicaNova) {
+                            @unlink($imagemFisicaNova);
+                        }
+                    }
+
+                    $stmt->close();
+                }
             }
         }
     } elseif ($acao === 'update') {
@@ -72,7 +220,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $duracao = (int) ($_POST['duracao'] ?? 0);
         $preco = normalizarPreco((string) ($_POST['preco'] ?? '0'));
         $categoria = trim((string) ($_POST['categoria'] ?? ''));
-        $imagem = trim((string) ($_POST['imagem'] ?? ''));
         $ativo = isset($_POST['ativo']) ? 1 : 0;
 
         if ($id <= 0) {
@@ -80,59 +227,147 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($nome === '' || $duracao <= 0 || $preco < 0) {
             $mensagemErro = 'Preencha nome, duracao (em minutos) e preco valido.';
         } else {
-            $stmt = $conn->prepare(
-                'UPDATE salao_servicos
-                 SET nome = ?, descricao = ?, duracao = ?, preco = ?, categoria = ?, imagem = ?, ativo = ?
-                 WHERE id = ?'
-            );
-
-            if ($stmt === false) {
-                $mensagemErro = 'Erro ao preparar atualizacao.';
+            $imagemAtual = null;
+            $ativoAnterior = 0;
+            $ordemAtual = null;
+            $stmtBusca = $conn->prepare('SELECT imagem, ativo, ordem FROM salao_servicos WHERE id = ?');
+            if ($stmtBusca === false) {
+                $mensagemErro = 'Erro ao localizar servico para edicao.';
             } else {
-                $stmt->bind_param(
-                    'ssidssii',
-                    $nome,
-                    $descricao !== '' ? $descricao : null,
-                    $duracao,
-                    $preco,
-                    $categoria !== '' ? $categoria : null,
-                    $imagem !== '' ? $imagem : null,
-                    $ativo,
-                    $id
+                $stmtBusca->bind_param('i', $id);
+                if ($stmtBusca->execute()) {
+                    $stmtBusca->bind_result($imagemAtual, $ativoAnterior, $ordemAtual);
+                    if (!$stmtBusca->fetch()) {
+                        $mensagemErro = 'Servico nao encontrado.';
+                    }
+                } else {
+                    $mensagemErro = 'Erro ao localizar servico para edicao.';
+                }
+                $stmtBusca->close();
+            }
+
+            if ($mensagemErro === '') {
+                $uploadErro = null;
+                $infoUpload = tratarUploadImagemServico(
+                    'imagem',
+                    $diretorioImagensServicos,
+                    $webBaseImagensServicos,
+                    $tamanhoMaximoImagemBytes,
+                    $uploadErro
                 );
 
-                if ($stmt->execute()) {
-                    $mensagemSucesso = 'Servico atualizado.';
+                if ($uploadErro !== null) {
+                    $mensagemErro = $uploadErro;
                 } else {
-                    $mensagemErro = 'Erro ao atualizar servico: ' . $stmt->error;
-                }
+                    $imagemWebPath = $imagemAtual;
+                    $imagemFisicaNova = null;
 
-                $stmt->close();
+                    if ($infoUpload !== null) {
+                        $imagemWebPath = $infoUpload['web'] ?? null;
+                        $imagemFisicaNova = $infoUpload['fisico'] ?? null;
+                    }
+
+                    $ordemParam = null;
+                    if ($ativo === 1) {
+                        if ((int) $ativoAnterior === 1 && $ordemAtual !== null) {
+                            $ordemParam = (int) $ordemAtual;
+                        } else {
+                            $ordemParam = obterProximaOrdem($conn);
+                        }
+                    }
+
+                    $stmt = $conn->prepare(
+                        'UPDATE salao_servicos
+                         SET nome = ?, descricao = ?, duracao = ?, preco = ?, categoria = ?, imagem = ?, ativo = ?, ordem = ?
+                         WHERE id = ?'
+                    );
+
+                    if ($stmt === false) {
+                        $mensagemErro = 'Erro ao preparar atualizacao.';
+                        if ($imagemFisicaNova) {
+                            @unlink($imagemFisicaNova);
+                        }
+                    } else {
+                        $descricaoParam = $descricao !== '' ? $descricao : null;
+                        $categoriaParam = $categoria !== '' ? $categoria : null;
+                        $imagemParam = $imagemWebPath !== null && $imagemWebPath !== '' ? $imagemWebPath : null;
+
+                        $stmt->bind_param(
+                            'ssidssiii',
+                            $nome,
+                            $descricaoParam,
+                            $duracao,
+                            $preco,
+                            $categoriaParam,
+                            $imagemParam,
+                            $ativo,
+                            $ordemParam,
+                            $id
+                        );
+
+                        if ($stmt->execute()) {
+                            $mensagemSucesso = 'Servico atualizado.';
+                            if ($infoUpload !== null) {
+                                removerImagemServico($imagemAtual, $diretorioImagensServicos, $webBaseImagensServicos);
+                            }
+                        } else {
+                            $mensagemErro = 'Erro ao atualizar servico: ' . $stmt->error;
+                            if ($imagemFisicaNova) {
+                                @unlink($imagemFisicaNova);
+                            }
+                        }
+
+                        $stmt->close();
+                    }
+                }
             }
         }
     } elseif ($acao === 'delete') {
         $id = (int) ($_POST['id'] ?? 0);
         if ($id <= 0) {
-        $mensagemErro = 'Servico invalido para exclusao.';
+            $mensagemErro = 'Servico invalido para exclusao.';
         } else {
-            $stmt = $conn->prepare('DELETE FROM salao_servicos WHERE id = ?');
-            if ($stmt === false) {
-                $mensagemErro = 'Erro ao preparar exclusao.';
+            $imagemParaRemover = null;
+            $registroEncontrado = false;
+            $stmtBusca = $conn->prepare('SELECT imagem FROM salao_servicos WHERE id = ?');
+            if ($stmtBusca === false) {
+                $mensagemErro = 'Erro ao localizar servico para exclusao.';
             } else {
-                $stmt->bind_param('i', $id);
-                if ($stmt->execute()) {
-                    $mensagemSucesso = 'Servico removido.';
+                $stmtBusca->bind_param('i', $id);
+                if ($stmtBusca->execute()) {
+                    $stmtBusca->bind_result($imagemParaRemover);
+                    $registroEncontrado = (bool) $stmtBusca->fetch();
                 } else {
-                    $mensagemErro = 'Erro ao excluir servico: ' . $stmt->error;
+                    $mensagemErro = 'Erro ao localizar servico para exclusao.';
                 }
-                $stmt->close();
+                $stmtBusca->close();
+            }
+
+            if ($mensagemErro === '' && !$registroEncontrado) {
+                $mensagemErro = 'Servico nao encontrado.';
+            }
+
+            if ($mensagemErro === '') {
+                $stmt = $conn->prepare('DELETE FROM salao_servicos WHERE id = ?');
+                if ($stmt === false) {
+                    $mensagemErro = 'Erro ao preparar exclusao.';
+                } else {
+                    $stmt->bind_param('i', $id);
+                    if ($stmt->execute()) {
+                        $mensagemSucesso = 'Servico removido.';
+                        removerImagemServico($imagemParaRemover, $diretorioImagensServicos, $webBaseImagensServicos);
+                    } else {
+                        $mensagemErro = 'Erro ao excluir servico: ' . $stmt->error;
+                    }
+                    $stmt->close();
+                }
             }
         }
     }
 }
 
 $servicos = [];
-$resultado = $conn->query('SELECT * FROM salao_servicos ORDER BY criado_em DESC');
+$resultado = $conn->query('SELECT * FROM salao_servicos ORDER BY COALESCE(ordem, 2147483647), criado_em DESC');
 if ($resultado) {
     while ($linha = $resultado->fetch_assoc()) {
         $servicos[] = $linha;
@@ -140,9 +375,117 @@ if ($resultado) {
     $resultado->free();
 }
 
+$servicosAtivos = [];
+$servicosInativos = [];
+foreach ($servicos as $servico) {
+    if ((int) ($servico['ativo'] ?? 0) === 1) {
+        $servicosAtivos[] = $servico;
+    } else {
+        $servicosInativos[] = $servico;
+    }
+}
+
 function formatarPreco(float $valor): string
 {
     return 'R$ ' . number_format($valor, 2, ',', '.');
+}
+
+function renderizarServicosGrid(array $servicosLista): void
+{
+    if (empty($servicosLista)) {
+        return;
+    }
+    ?>
+    <div class="servicos-grid">
+        <?php foreach ($servicosLista as $servico): ?>
+            <?php
+            $servicoJson = htmlspecialchars(
+                json_encode($servico, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP),
+                ENT_QUOTES,
+                'UTF-8'
+            );
+
+            $imagemSrc = '';
+            if (!empty($servico['imagem'])) {
+                $imagemValor = (string) $servico['imagem'];
+                if (preg_match('/^(https?:)?\/\//i', $imagemValor)) {
+                    $imagemSrc = $imagemValor;
+                } elseif (strpos($imagemValor, '../') === 0) {
+                    $imagemSrc = $imagemValor;
+                } elseif ($imagemValor !== '' && $imagemValor[0] === '/') {
+                    $imagemSrc = $imagemValor;
+                } else {
+                    $imagemSrc = '../' . ltrim($imagemValor, '/');
+                }
+            }
+
+            $temImagem = $imagemSrc !== '';
+            $descricaoFormatada = !empty($servico['descricao'])
+                ? nl2br(htmlspecialchars($servico['descricao'], ENT_QUOTES, 'UTF-8'))
+                : '<span class="texto-suave">Sem descricao cadastrada.</span>';
+            ?>
+            <article class="servico-accordion-item">
+                <header class="servico-accordion-header">
+                    <button type="button" class="servico-accordion-toggle" aria-expanded="false">
+                        <span class="servico-accordion-title">
+                            <strong><?= htmlspecialchars($servico['nome'], ENT_QUOTES, 'UTF-8'); ?></strong>
+                        </span>
+                        <span class="servico-status-pill <?= $servico['ativo'] ? 'ativo' : 'inativo'; ?>">
+                            <?= $servico['ativo'] ? 'Ativo' : 'Inativo'; ?>
+                        </span>
+                        <span class="servico-accordion-icon">+</span>
+                    </button>
+                </header>
+                <div class="servico-accordion-content" aria-hidden="true">
+                    <div class="servico-card" data-servico='<?= $servicoJson; ?>'>
+                        <div class="servico-card-inner">
+                            <div class="servico-card-info">
+                                <header class="servico-card-top">
+                                    <div>
+                                        <h3 class="servico-nome"><?= htmlspecialchars($servico['nome'], ENT_QUOTES, 'UTF-8'); ?></h3>
+                                        <?php if (!empty($servico['categoria'])): ?>
+                                            <span class="servico-categoria-pill"><?= htmlspecialchars($servico['categoria'], ENT_QUOTES, 'UTF-8'); ?></span>
+                                        <?php endif; ?>
+                                    </div>
+                                </header>
+
+                                <dl class="servico-propriedades">
+                                    <div>
+                                        <dt>Categoria:</dt>
+                                        <dd><?= !empty($servico['categoria']) ? htmlspecialchars($servico['categoria'], ENT_QUOTES, 'UTF-8') : 'Nao informada'; ?></dd>
+                                    </div>
+                                    <div>
+                                        <dt>Tempo:</dt>
+                                        <dd><?= (int) $servico['duracao']; ?> min</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Valor:</dt>
+                                        <dd class="servico-propriedade-valor"><?= formatarPreco((float) $servico['preco']); ?></dd>
+                                    </div>
+                                    <div class="servico-descricao-bloco">
+                                        <dt>Descricao:</dt>
+                                        <dd class="servico-descricao-texto"><?= $descricaoFormatada; ?></dd>
+                                    </div>
+                                </dl>
+
+                                <div class="servico-card-acoes">
+                                    <button type="button" class="botao-primario acao-editar" data-bs-toggle="modal" data-bs-target="#modalEditarServico">Editar</button>
+                                    <button type="button" class="botao-perigo acao-excluir" data-bs-toggle="modal" data-bs-target="#modalExcluirServico">Excluir</button>
+                                </div>
+                            </div>
+
+                            <?php if ($temImagem): ?>
+                                <figure class="servico-card-imagem">
+                                    <img src="<?= htmlspecialchars($imagemSrc, ENT_QUOTES, 'UTF-8'); ?>" alt="<?= htmlspecialchars($servico['nome'], ENT_QUOTES, 'UTF-8'); ?>">
+                                </figure>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                </div>
+            </article>
+        <?php endforeach; ?>
+    </div>
+    <?php
 }
 ?>
 <!DOCTYPE html>
@@ -170,7 +513,7 @@ function formatarPreco(float $valor): string
 
         <section class="servico-form-section">
             <h2 class="secao-titulo">Novo servico</h2>
-            <form method="post" class="servico-formulario card">
+            <form method="post" class="servico-formulario card" enctype="multipart/form-data">
                 <input type="hidden" name="action" value="create">
                 <div class="row g-3">
                     <div class="col-md-6">
@@ -190,8 +533,9 @@ function formatarPreco(float $valor): string
                         <input type="text" name="categoria" class="form-control" maxlength="50" placeholder="Ex: Cabelo, Estetica">
                     </div>
                     <div class="col-md-6">
-                        <label class="form-label">Imagem (URL ou caminho)</label>
-                        <input type="text" name="imagem" class="form-control" maxlength="255" placeholder="https://...">
+                        <label class="form-label">Upload imagem</label>
+                        <input type="file" name="imagem" class="form-control" accept="image/*">
+                        <small class="form-text text-muted">Tamanho maximo: 2 MB.</small>
                     </div>
                     <div class="col-12">
                         <label class="form-label">Descricao</label>
@@ -219,38 +563,28 @@ function formatarPreco(float $valor): string
             <?php if (empty($servicos)): ?>
                 <div class="alerta alerta-informacao">Nenhum servico cadastrado ate o momento.</div>
             <?php else: ?>
-                <div class="servicos-grid">
-                    <?php foreach ($servicos as $servico): ?>
-                        <article class="servico-card" data-servico='<?= htmlspecialchars(json_encode($servico, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP), ENT_QUOTES, 'UTF-8'); ?>'>
-                            <div class="servico-card-header">
-                                <div>
-                                    <h3><?= htmlspecialchars($servico['nome'], ENT_QUOTES, 'UTF-8'); ?></h3>
-                                    <?php if (!empty($servico['categoria'])): ?>
-                                        <span class="servico-categoria"><?= htmlspecialchars($servico['categoria'], ENT_QUOTES, 'UTF-8'); ?></span>
-                                    <?php endif; ?>
-                                </div>
-                                <span class="servico-status <?= $servico['ativo'] ? 'ativo' : 'inativo'; ?>">
-                                    <?= $servico['ativo'] ? 'Ativo' : 'Inativo'; ?>
-                                </span>
-                            </div>
-                            <?php if (!empty($servico['imagem'])): ?>
-                                <div class="servico-imagem">
-                                    <img src="<?= htmlspecialchars($servico['imagem'], ENT_QUOTES, 'UTF-8'); ?>" alt="<?= htmlspecialchars($servico['nome'], ENT_QUOTES, 'UTF-8'); ?>">
-                                </div>
-                            <?php endif; ?>
-                            <div class="servico-detalhes">
-                                <p class="servico-preco"><?= formatarPreco((float) $servico['preco']); ?></p>
-                                <p class="servico-duracao"><?= (int) $servico['duracao']; ?> min</p>
-                            </div>
-                            <?php if (!empty($servico['descricao'])): ?>
-                                <p class="servico-descricao"><?= nl2br(htmlspecialchars($servico['descricao'], ENT_QUOTES, 'UTF-8')); ?></p>
-                            <?php endif; ?>
-                            <div class="servico-acoes">
-                                <button type="button" class="btn btn-light btn-sm acao-editar" data-bs-toggle="modal" data-bs-target="#modalEditarServico">Editar</button>
-                                <button type="button" class="btn btn-outline-danger btn-sm acao-excluir" data-bs-toggle="modal" data-bs-target="#modalExcluirServico">Excluir</button>
-                            </div>
-                        </article>
-                    <?php endforeach; ?>
+                <div class="servico-subsecao">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                        <h3 class="servico-subtitulo">Servicos ativos</h3>
+                        <span class="texto-suave"><?= count($servicosAtivos); ?> ativo(s)</span>
+                    </div>
+                    <?php if (empty($servicosAtivos)): ?>
+                        <div class="alerta alerta-informacao">Nenhum servico ativo cadastrado.</div>
+                    <?php else: ?>
+                        <?php renderizarServicosGrid($servicosAtivos); ?>
+                    <?php endif; ?>
+                </div>
+
+                <div class="servico-subsecao mt-4">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                        <h3 class="servico-subtitulo">Servicos inativos</h3>
+                        <span class="texto-suave"><?= count($servicosInativos); ?> inativo(s)</span>
+                    </div>
+                    <?php if (empty($servicosInativos)): ?>
+                        <div class="alerta alerta-informacao">Nenhum servico marcado como inativo.</div>
+                    <?php else: ?>
+                        <?php renderizarServicosGrid($servicosInativos); ?>
+                    <?php endif; ?>
                 </div>
             <?php endif; ?>
         </section>
@@ -260,7 +594,7 @@ function formatarPreco(float $valor): string
     <div class="modal fade" id="modalEditarServico" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-lg modal-dialog-centered">
             <div class="modal-content">
-                <form method="post" class="modal-body-form">
+                <form method="post" class="modal-body-form" enctype="multipart/form-data">
                     <input type="hidden" name="action" value="update">
                     <input type="hidden" name="id" id="editarServicoId">
                     <div class="modal-header">
@@ -286,8 +620,10 @@ function formatarPreco(float $valor): string
                                 <input type="text" name="categoria" class="form-control" id="editarServicoCategoria" maxlength="50">
                             </div>
                             <div class="col-md-6">
-                                <label class="form-label">Imagem (URL ou caminho)</label>
-                                <input type="text" name="imagem" class="form-control" id="editarServicoImagem" maxlength="255">
+                                <label class="form-label">Upload imagem</label>
+                                <input type="file" name="imagem" class="form-control" id="editarServicoImagem" accept="image/*">
+                                <input type="hidden" name="imagem_atual" id="editarServicoImagemAtual">
+                                <small class="form-text text-muted" id="editarServicoImagemInfo"></small>
                             </div>
                             <div class="col-12">
                                 <label class="form-label">Descricao</label>
@@ -324,19 +660,11 @@ function formatarPreco(float $valor): string
                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
                     </div>
                     <div class="modal-body">
-                        <p class="mb-3">Para confirmar a exclusao definitiva, digite o nome do servico abaixo.</p>
-                        <p class="fw-semibold" id="excluirServicoNome"></p>
-                        <div class="mb-3">
-                            <label class="form-label">Digite o nome do servico</label>
-                            <input type="text" class="form-control" id="confirmarNomeExclusao" placeholder="Digite exatamente como acima">
-                        </div>
-                        <div class="alerta alerta-erro d-none" id="avisoConfirmacao">
-                            O nome digitado nao corresponde. Corrija para liberar a exclusao.
-                        </div>
+                        <p class="mb-0">Deseja mesmo excluir esse servico?</p>
                     </div>
                     <div class="modal-footer">
-                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
-                        <button type="submit" class="btn btn-danger" id="botaoConfirmarExclusao" disabled>Excluir servico</button>
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Nao</button>
+                        <button type="submit" class="btn btn-danger" id="botaoConfirmarExclusao">Sim</button>
                     </div>
                 </form>
             </div>
@@ -349,45 +677,53 @@ function formatarPreco(float $valor): string
             const editarModal = document.getElementById('modalEditarServico');
             const excluirModal = document.getElementById('modalExcluirServico');
 
+            document.querySelectorAll('.servico-accordion-toggle').forEach((toggle) => {
+                const item = toggle.closest('.servico-accordion-item');
+                if (!item) {
+                    return;
+                }
+                const content = item.querySelector('.servico-accordion-content');
+                const icon = toggle.querySelector('.servico-accordion-icon');
+                if (!content || !icon) {
+                    return;
+                }
+
+                toggle.addEventListener('click', () => {
+                    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+                    const newState = !expanded;
+                    toggle.setAttribute('aria-expanded', String(newState));
+                    content.setAttribute('aria-hidden', String(!newState));
+                    icon.textContent = newState ? '-' : '+';
+                });
+            });
+
             const preencherModalEdicao = (servico) => {
                 document.getElementById('editarServicoId').value = servico.id;
                 document.getElementById('editarServicoNome').value = servico.nome || '';
                 document.getElementById('editarServicoDuracao').value = servico.duracao || '';
                 document.getElementById('editarServicoPreco').value = parseFloat(servico.preco ?? 0).toFixed(2).replace('.', ',');
                 document.getElementById('editarServicoCategoria').value = servico.categoria || '';
-                document.getElementById('editarServicoImagem').value = servico.imagem || '';
                 document.getElementById('editarServicoDescricao').value = servico.descricao || '';
                 document.getElementById('editarServicoAtivo').checked = String(servico.ativo) === '1';
+
+                const inputArquivo = document.getElementById('editarServicoImagem');
+                if (inputArquivo) {
+                    inputArquivo.value = '';
+                }
+
+                const imagemAtualInput = document.getElementById('editarServicoImagemAtual');
+                if (imagemAtualInput) {
+                    imagemAtualInput.value = servico.imagem || '';
+                }
+
+                const imagemInfo = document.getElementById('editarServicoImagemInfo');
+                if (imagemInfo) {
+                    imagemInfo.textContent = servico.imagem ? `Imagem atual: ${servico.imagem}` : 'Nenhuma imagem cadastrada.';
+                }
             };
 
             const prepararModalExclusao = (servico) => {
                 document.getElementById('excluirServicoId').value = servico.id;
-                document.getElementById('excluirServicoNome').textContent = servico.nome || '';
-                const campoConfirmacao = document.getElementById('confirmarNomeExclusao');
-                const botaoExcluir = document.getElementById('botaoConfirmarExclusao');
-                const aviso = document.getElementById('avisoConfirmacao');
-
-                campoConfirmacao.value = '';
-                botaoExcluir.disabled = true;
-                aviso.classList.add('d-none');
-
-                const validar = () => {
-                    if (campoConfirmacao.value.trim() === (servico.nome || '')) {
-                        botaoExcluir.disabled = false;
-                        aviso.classList.add('d-none');
-                    } else {
-                        botaoExcluir.disabled = true;
-                        if (campoConfirmacao.value.trim().length > 0) {
-                            aviso.classList.remove('d-none');
-                        } else {
-                            aviso.classList.add('d-none');
-                        }
-                    }
-                };
-
-                campoConfirmacao.removeEventListener('input', campoConfirmacao._servicoHandler || (() => {}));
-                campoConfirmacao._servicoHandler = validar;
-                campoConfirmacao.addEventListener('input', validar);
             };
 
             document.querySelectorAll('.servico-card').forEach((card) => {
@@ -410,15 +746,20 @@ function formatarPreco(float $valor): string
 
             if (editarModal) {
                 editarModal.addEventListener('hidden.bs.modal', () => {
-                    editarModal.querySelector('form').reset();
+                    const form = editarModal.querySelector('form');
+                    if (form) {
+                        form.reset();
+                    }
+                    const imagemInfo = document.getElementById('editarServicoImagemInfo');
+                    if (imagemInfo) {
+                        imagemInfo.textContent = '';
+                    }
                 });
             }
 
             if (excluirModal) {
                 excluirModal.addEventListener('hidden.bs.modal', () => {
                     excluirModal.querySelector('form').reset();
-                    document.getElementById('botaoConfirmarExclusao').disabled = true;
-                    document.getElementById('avisoConfirmacao').classList.add('d-none');
                 });
             }
         });

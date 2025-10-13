@@ -1,4 +1,4 @@
-console.log("JavaScript carregado");
+﻿console.log("JavaScript carregado");
 
 
 //------------------ MODAL DE CONTATO ----------------------------------------------------------------------------------------------
@@ -70,103 +70,517 @@ document.querySelector('.prev').addEventListener('click', () => {
 
 
 //----------------------------------------- controle paninel de login -----------------------------------------------
-const loginModal = document.getElementById("loginModal");
-const openLoginBtn = document.getElementById("openLoginModal");
-const closeLoginBtn = document.getElementById("closeLoginModal");
-const loginError = document.getElementById("loginError");
-const loginForm = document.getElementById("loginForm");
 
-if (openLoginBtn && loginModal && closeLoginBtn && loginError && loginForm) {
-    openLoginBtn.addEventListener("click", () => {
+const scriptReference =
+    document.currentScript || document.querySelector('script[src*="js/script.js"]');
+const scriptBaseUrl = (() => {
+    if (!scriptReference || !scriptReference.src) {
+        return window.location.href;
+    }
+    return scriptReference.src.replace(/js\/script\.js(?:\?.*)?$/i, "");
+})();
+
+const resolveAdminUrl = (relativePath) => {
+    try {
+        return new URL(relativePath, scriptBaseUrl).toString();
+    } catch (error) {
+        return relativePath;
+    }
+};
+
+document.addEventListener("DOMContentLoaded", () => {
+    const loginModal = document.getElementById("loginModal");
+    const closeLoginBtn = document.getElementById("closeLoginModal");
+    const loginError = document.getElementById("loginError");
+    const loginForm = document.getElementById("loginForm");
+    const adminAccessTrigger = document.getElementById("adminAccessTrigger");
+    const legacyLoginTrigger = document.getElementById("openLoginModal");
+
+    const openLoginModal = () => {
+        if (typeof adminLogado !== "undefined" && adminLogado) {
+            window.location.href = resolveAdminUrl("adm/dashboard.php");
+            return;
+        }
+
+        if (!loginModal) {
+            window.location.href = resolveAdminUrl("adm/login.php");
+            return;
+        }
+
+        if (loginError) {
+            loginError.style.display = "none";
+        }
         loginModal.style.display = "flex";
-    });
+    };
 
-    closeLoginBtn.addEventListener("click", () => {
-        loginModal.style.display = "none";
-        loginError.style.display = "none";
-    });
+    if (adminAccessTrigger) {
+        adminAccessTrigger.addEventListener("click", openLoginModal);
+    }
 
-    loginForm.addEventListener("submit", function (event) {
-        event.preventDefault();
+    if (legacyLoginTrigger) {
+        legacyLoginTrigger.addEventListener("click", openLoginModal);
+    }
 
-        const formData = new FormData(this);
+    if (closeLoginBtn && loginModal && loginError) {
+        closeLoginBtn.addEventListener("click", () => {
+            loginModal.style.display = "none";
+            loginError.style.display = "none";
+        });
 
-        fetch("adm/login_ajax.php", {
-            method: "POST",
-            body: formData
-        })
-        .then((response) => response.json())
-        .then((data) => {
-            if (data.success) {
+        loginModal.addEventListener("click", (event) => {
+            if (event.target === loginModal) {
                 loginModal.style.display = "none";
                 loginError.style.display = "none";
-                if (data.redirect) {
-                    window.location.href = data.redirect;
-                } else {
-                    window.location.reload();
-                }
-            } else {
-                loginError.textContent = data.message;
-                loginError.style.display = "block";
             }
-        })
-        .catch(() => {
-            loginError.textContent = "Erro ao tentar fazer login. Tente novamente.";
-            loginError.style.display = "block";
-        });
-    });
-
-    const senhaInput = loginForm.querySelector('input[name="password"]');
-    const showPasswordCheckbox = document.getElementById("showPassword");
-    if (showPasswordCheckbox && senhaInput) {
-        showPasswordCheckbox.addEventListener("change", () => {
-            senhaInput.type = showPasswordCheckbox.checked ? "text" : "password";
         });
     }
-} else if (openLoginBtn) {
-    openLoginBtn.addEventListener("click", () => {
-        window.location.href = "adm/login.php";
-    });
-}
 
-// Logout Modal
-const logoutMenu = document.getElementById("logoutMenu");
-const logoutModal = document.getElementById("logoutModal");
-const closeLogoutModal = document.getElementById("closeLogoutModal");
-const confirmLogout = document.getElementById("confirmLogout");
-const cancelLogout = document.getElementById("cancelLogout");
+    if (loginForm && loginError) {
+        loginForm.addEventListener("submit", function (event) {
+            event.preventDefault();
 
-if (logoutMenu && logoutModal && closeLogoutModal && confirmLogout && cancelLogout) {
-    logoutMenu.addEventListener("click", () => {
-        logoutModal.style.display = "flex";
-    });
+            const formData = new FormData(this);
 
-    closeLogoutModal.addEventListener("click", () => {
-        logoutModal.style.display = "none";
-    });
+            fetch(resolveAdminUrl("adm/login_ajax.php"), {
+                method: "POST",
+                body: formData
+            })
+                .then((response) => response.json())
+                .then((data) => {
+                    if (data.success) {
+                        loginModal.style.display = "none";
+                        loginError.style.display = "none";
+                        const redirectTarget = data.redirect
+                            ? resolveAdminUrl(data.redirect)
+                            : resolveAdminUrl("adm/dashboard.php");
+                        window.location.href = redirectTarget;
+                    } else {
+                        loginError.textContent = data.message;
+                        loginError.style.display = "block";
+                    }
+                })
+                .catch(() => {
+                    loginError.textContent = "Erro ao tentar fazer login. Tente novamente.";
+                    loginError.style.display = "block";
+                });
+        });
 
-    cancelLogout.addEventListener("click", () => {
-        logoutModal.style.display = "none";
-    });
-
-    confirmLogout.addEventListener("click", () => {
-        fetch("adm/logout.php")
-            .then(() => window.location.reload());
-    });
-}
-
-if (typeof adminLogado !== "undefined" && adminLogado) {
-    if (logoutMenu) {
-        logoutMenu.style.display = "block";
+        const senhaInput = loginForm.querySelector('input[name="password"]');
+        const togglePasswordButton = loginForm.querySelector(".toggle-password");
+        if (togglePasswordButton && senhaInput) {
+            togglePasswordButton.addEventListener("click", () => {
+                const isMasked = senhaInput.type === "password";
+                senhaInput.type = isMasked ? "text" : "password";
+                togglePasswordButton.classList.toggle("is-active", !isMasked);
+                togglePasswordButton.setAttribute(
+                    "aria-label",
+                    isMasked ? "Ocultar senha" : "Mostrar senha"
+                );
+            });
+        }
     }
-    const dashboardLink = document.getElementById("dashboardLink");
-    if (dashboardLink) {
-        dashboardLink.style.display = "block";
+
+    const forgotPasswordLink = document.querySelector(".login-forgot-link");
+    const forgotPasswordModal = document.getElementById("forgotPasswordModal");
+    const forgotPasswordForm = document.getElementById("forgotPasswordForm");
+    const forgotPasswordFeedback = document.getElementById("forgotPasswordFeedback");
+    const closeForgotPasswordModal = document.getElementById("closeForgotPasswordModal");
+    const resetIdentifierInput = document.getElementById("resetIdentifier");
+
+    const verifyCodeModal = document.getElementById("verifyCodeModal");
+    const verifyCodeForm = document.getElementById("verifyCodeForm");
+    const verifyCodeFeedback = document.getElementById("verifyCodeFeedback");
+    const closeVerifyCodeModal = document.getElementById("closeVerifyCodeModal");
+    const codeTimerElement = document.getElementById("codeTimer");
+    const resetCodeInput = document.getElementById("resetCode");
+    const resetCodeGrid = document.querySelector(".reset-code-grid");
+    const codeDigitPreviews = document.querySelectorAll(".code-digit-preview");
+
+    const forgotSubmitButton = forgotPasswordForm
+        ? forgotPasswordForm.querySelector(".btn-reset-primary")
+        : null;
+    const verifySubmitButton = verifyCodeForm
+        ? verifyCodeForm.querySelector(".btn-reset-primary")
+        : null;
+
+    let lastIdentifier = "";
+    let codeTimerInterval = null;
+
+    const toggleModalVisibility = (modal, show) => {
+        if (!modal) {
+            return;
+        }
+        modal.style.display = show ? "flex" : "none";
+    };
+
+    const resetFeedbackState = (element) => {
+        if (!element) {
+            return;
+        }
+        element.textContent = "";
+        element.style.display = "none";
+        element.classList.remove("is-error", "is-success");
+    };
+
+    const showFeedback = (element, message, type) => {
+        if (!element) {
+            return;
+        }
+        element.textContent = message;
+        element.style.display = "block";
+        element.classList.remove("is-error", "is-success");
+        element.classList.add(type === "success" ? "is-success" : "is-error");
+    };
+
+    const sanitizeCodeValue = (value) => {
+        return (value || "").replace(/\D/g, "").slice(0, 6);
+    };
+
+    const updateCodePreview = (value) => {
+        if (!codeDigitPreviews || codeDigitPreviews.length === 0) {
+            return;
+        }
+        const digits = value.split("");
+        codeDigitPreviews.forEach((preview, index) => {
+            preview.value = digits[index] || "";
+            preview.classList.toggle("is-filled", Boolean(digits[index]));
+        });
+    };
+
+    const clearCodeInput = () => {
+        if (resetCodeInput) {
+            resetCodeInput.value = "";
+        }
+        updateCodePreview("");
+    };
+
+    const stopCodeTimer = () => {
+        if (codeTimerInterval) {
+            clearInterval(codeTimerInterval);
+            codeTimerInterval = null;
+        }
+        if (codeTimerElement) {
+            codeTimerElement.textContent = "";
+        }
+    };
+
+    const startCodeTimer = (expiresAt) => {
+        if (!codeTimerElement) {
+            return;
+        }
+
+        stopCodeTimer();
+
+        let expiration = null;
+        const limitDurationMs = 2 * 60 * 1000;
+        const now = Date.now();
+
+        if (expiresAt) {
+            const numericExpires = Number(expiresAt);
+            if (!Number.isNaN(numericExpires) && numericExpires > 0) {
+                expiration = new Date(now + numericExpires * 1000);
+            } else {
+                const parsed = new Date(String(expiresAt).replace(" ", "T"));
+                expiration = Number.isNaN(parsed.getTime())
+                    ? null
+                    : parsed;
+            }
+        }
+
+        if (!expiration) {
+            expiration = new Date(now + limitDurationMs);
+        }
+
+        const maxExpiration = now + limitDurationMs;
+        if (expiration.getTime() > maxExpiration) {
+            expiration = new Date(maxExpiration);
+        }
+
+        const updateTimer = () => {
+            const diff = expiration.getTime() - Date.now();
+            if (diff <= 0) {
+                codeTimerElement.textContent = "Código expirado";
+                stopCodeTimer();
+                showFeedback(
+                    verifyCodeFeedback,
+                    "O código expirou. Solicite um novo para continuar.",
+                    "error"
+                );
+                return;
+            }
+
+            const totalSeconds = Math.floor(diff / 1000);
+            const displayMinutes = Math.floor(totalSeconds / 60);
+            const displaySeconds = totalSeconds % 60;
+            codeTimerElement.textContent = `${String(displayMinutes).padStart(2, "0")}:${String(displaySeconds).padStart(2, "0")}`;
+        };
+
+        updateTimer();
+        codeTimerInterval = setInterval(updateTimer, 1000);
+    };
+
+    const closeForgotModal = () => {
+        toggleModalVisibility(forgotPasswordModal, false);
+        resetFeedbackState(forgotPasswordFeedback);
+        if (forgotPasswordForm) {
+            forgotPasswordForm.reset();
+        }
+    };
+
+    const closeVerifyModal = () => {
+        toggleModalVisibility(verifyCodeModal, false);
+        resetFeedbackState(verifyCodeFeedback);
+        stopCodeTimer();
+        if (verifyCodeForm) {
+            verifyCodeForm.reset();
+        }
+        clearCodeInput();
+    };
+
+    if (forgotPasswordLink && forgotPasswordModal) {
+        forgotPasswordLink.addEventListener("click", (event) => {
+            event.preventDefault();
+            toggleModalVisibility(loginModal, false);
+            resetFeedbackState(forgotPasswordFeedback);
+            if (forgotPasswordForm) {
+                forgotPasswordForm.reset();
+            }
+            toggleModalVisibility(forgotPasswordModal, true);
+            if (resetIdentifierInput) {
+                resetIdentifierInput.focus();
+            }
+        });
     }
-    if (openLoginBtn) {
-        openLoginBtn.style.display = "none";
+
+    if (closeForgotPasswordModal) {
+        closeForgotPasswordModal.addEventListener("click", closeForgotModal);
     }
-}
+
+    if (forgotPasswordModal) {
+        forgotPasswordModal.addEventListener("click", (event) => {
+            if (event.target === forgotPasswordModal) {
+                closeForgotModal();
+            }
+        });
+    }
+
+    if (verifyCodeModal) {
+        verifyCodeModal.addEventListener("click", (event) => {
+            if (event.target === verifyCodeModal) {
+                closeVerifyModal();
+            }
+        });
+    }
+
+    if (closeVerifyCodeModal) {
+        closeVerifyCodeModal.addEventListener("click", closeVerifyModal);
+    }
+
+    if (resetCodeGrid) {
+        resetCodeGrid.addEventListener("click", () => {
+            if (resetCodeInput) {
+                resetCodeInput.focus();
+            }
+        });
+    }
+
+    if (verifyCodeForm) {
+        verifyCodeForm.addEventListener("click", (event) => {
+            if (!resetCodeInput) {
+                return;
+            }
+            const target = event.target;
+            if (target && target.classList && target.classList.contains("btn-reset-primary")) {
+                return;
+            }
+            resetCodeInput.focus();
+        });
+    }
+
+    if (resetCodeInput) {
+        resetCodeInput.addEventListener("input", () => {
+            const sanitized = sanitizeCodeValue(resetCodeInput.value);
+            if (sanitized !== resetCodeInput.value) {
+                resetCodeInput.value = sanitized;
+            }
+            updateCodePreview(sanitized);
+        });
+
+        resetCodeInput.addEventListener("focus", () => {
+            updateCodePreview(sanitizeCodeValue(resetCodeInput.value));
+        });
+    }
+
+    if (forgotPasswordForm) {
+        forgotPasswordForm.addEventListener("submit", (event) => {
+            event.preventDefault();
+            resetFeedbackState(forgotPasswordFeedback);
+
+            const identifier = resetIdentifierInput
+                ? resetIdentifierInput.value.trim()
+                : "";
+
+            if (identifier === "") {
+                showFeedback(forgotPasswordFeedback, "Informe seu usuário ou e-mail cadastrado.", "error");
+                return;
+            }
+
+            if (forgotSubmitButton) {
+                forgotSubmitButton.disabled = true;
+                forgotSubmitButton.textContent = "Enviando...";
+            }
+
+            const body = new URLSearchParams({ identifier });
+
+            fetch(resolveAdminUrl("adm/forgot_password_request.php"), {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                body: body.toString(),
+            })
+                .then((response) => response.json())
+                .then((data) => {
+                    if (forgotSubmitButton) {
+                        forgotSubmitButton.disabled = false;
+                        forgotSubmitButton.textContent = "Enviar código";
+                    }
+
+                    if (data.success) {
+                        showFeedback(
+                            forgotPasswordFeedback,
+                            data.message || "Enviamos um código para o e-mail informado.",
+                            "success"
+                        );
+                        lastIdentifier = identifier;
+                        toggleModalVisibility(forgotPasswordModal, false);
+                        resetFeedbackState(forgotPasswordFeedback);
+                        toggleModalVisibility(verifyCodeModal, true);
+                        resetFeedbackState(verifyCodeFeedback);
+                        clearCodeInput();
+                        if (resetCodeInput) {
+                            resetCodeInput.focus();
+                        }
+                        startCodeTimer(data.expiresAt || null);
+                        if (data.codePreview) {
+                            console.info("Código de teste:", data.codePreview);
+                        }
+                    } else {
+                        showFeedback(
+                            forgotPasswordFeedback,
+                            data.message || "Não foi possível enviar o código. Tente novamente.",
+                            "error"
+                        );
+                        if (data.codePreview) {
+                            console.info("Código de teste:", data.codePreview);
+                        }
+                    }
+                })
+                .catch(() => {
+                    if (forgotSubmitButton) {
+                        forgotSubmitButton.disabled = false;
+                        forgotSubmitButton.textContent = "Enviar código";
+                    }
+                    showFeedback(
+                        forgotPasswordFeedback,
+                        "Não foi possível solicitar o código agora. Tente novamente em instantes.",
+                        "error"
+                    );
+                });
+        });
+    }
+
+    if (verifyCodeForm) {
+        verifyCodeForm.addEventListener("submit", (event) => {
+            event.preventDefault();
+            resetFeedbackState(verifyCodeFeedback);
+
+            if (!lastIdentifier) {
+                showFeedback(
+                    verifyCodeFeedback,
+                    "Solicite um novo código antes de prosseguir.",
+                    "error"
+                );
+                return;
+            }
+
+            const code = resetCodeInput
+                ? sanitizeCodeValue(resetCodeInput.value)
+                : "";
+            if (resetCodeInput) {
+                resetCodeInput.value = code;
+            }
+            updateCodePreview(code);
+
+            if (!/^[0-9]{6}$/.test(code)) {
+                showFeedback(
+                    verifyCodeFeedback,
+                    "Digite um código válido de 6 dígitos.",
+                    "error"
+                );
+                if (resetCodeInput) {
+                    resetCodeInput.focus();
+                }
+                return;
+            }
+
+            if (verifySubmitButton) {
+                verifySubmitButton.disabled = true;
+                verifySubmitButton.textContent = "Validando...";
+            }
+
+            const body = new URLSearchParams({ identifier: lastIdentifier, code });
+
+            fetch(resolveAdminUrl("adm/forgot_password_verify.php"), {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                body: body.toString(),
+            })
+                .then((response) => response.json())
+                .then((data) => {
+                    if (verifySubmitButton) {
+                        verifySubmitButton.disabled = false;
+                        verifySubmitButton.textContent = "Ok";
+                    }
+
+                    if (data.success) {
+                        showFeedback(
+                            verifyCodeFeedback,
+                            data.message || "Código validado com sucesso.",
+                            "success"
+                        );
+                        stopCodeTimer();
+                        const redirectTarget = data.redirect
+                            ? resolveAdminUrl(data.redirect)
+                            : resolveAdminUrl("adm/reset_password.php");
+                        setTimeout(() => {
+                            window.location.href = redirectTarget;
+                        }, 600);
+                    } else {
+                        showFeedback(
+                            verifyCodeFeedback,
+                            data.message || "Não foi possível validar o código informado.",
+                            "error"
+                        );
+                    }
+                })
+                .catch(() => {
+                    if (verifySubmitButton) {
+                        verifySubmitButton.disabled = false;
+                        verifySubmitButton.textContent = "Ok";
+                    }
+                    showFeedback(
+                        verifyCodeFeedback,
+                        "Erro ao validar o código. Tente novamente.",
+                        "error"
+                    );
+                });
+        });
+    }
+});
+
 
 //----------------------------------------- Inserir Vídeo (Link) -----------------------------------------------
 document.addEventListener('DOMContentLoaded', function () {
